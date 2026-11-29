@@ -1,210 +1,72 @@
-Here’s a **clean, professional, and slightly standout README.md** for your project 👇
-You can copy-paste this directly into your GitHub repo.
+# InfraWatch AI
 
----
+InfraWatch AI is a Streamlit prototype for infrastructure project monitoring. It brings together project risk screening, portfolio analysis, scenario exploration, and delay/cost-overrun analysis in one dashboard.
 
-# 🏗️ InfraWatch AI
+> **Demo notice:** the default portfolio and training data are illustrative samples, not official or live project status. The risk classifier learns from generated sample data. Use the app to demonstrate the workflow, not to make real funding or delivery decisions.
 
-### 🚦 Infrastructure Delay & Budget Overrun Prevention Engine
+## What a reviewer can explore
 
-InfraWatch AI is an intelligent decision-support system that predicts **project risks (delay & cost overrun)** using machine learning and optimization techniques. It helps governments, planners, and engineers **identify risks early and take corrective action before it's too late**.
+1. **Dashboard:** see the portfolio risk mix, highest-priority projects, and the threshold signals to review.
+2. **Project Registry:** filter projects and inspect each model prediction and high-risk probability.
+3. **What-If Simulator:** change project assumptions and compare the prediction before and after.
+4. **Outcome Analysis:** inspect summary statistics and correlations, then estimate delay and cost overrun for a scenario.
+5. **Add New Project:** enter a proposed project and receive an initial risk screen with practical recommendations.
 
----
+The app starts with 17 named illustrative portfolio records, so its main pages are populated on first load without needing an API key or network connection. The separate `project_data.csv` contains 20 sample outcome records.
 
-## 🔍 What This Project Does
-
-* 📊 Predicts **High / Medium / Low risk** for infrastructure projects
-* 📈 Visualizes project health using interactive dashboards
-* 🔮 Allows **what-if simulation** (change parameters & see impact)
-* 🤖 Uses **Gradient Descent optimization** to find best-case scenarios
-* 🏗️ Evaluates contractor performance
-* 📂 Supports multiple data sources (API + CSV + synthetic data)
-
----
-
-## 🧠 Tech Stack
-
-* **Frontend/UI:** Streamlit
-* **Data Processing:** Pandas, NumPy
-* **Visualization:** Plotly
-* **Machine Learning:** Scikit-learn (Gradient Boosting)
-* **Optimization:** Custom Gradient Descent
-* **APIs:** requests
-
----
-
-## 📂 Features
-
-### 📊 Dashboard
-
-* Risk distribution
-* Budget vs land acquisition analysis
-* Feature importance (what drives risk)
-
-### 🔌 Data Sources
-
-* IPMD API (Government projects)
-* data.gov.in API
-* CSV Upload
-* Synthetic dataset (1000 projects)
-
-### 📋 Project Registry
-
-* Filter projects by risk, state, type
-* View budget, duration, and risk score
-
-### 🔮 What-If Simulator
-
-* Modify parameters like:
-
-  * Land acquisition %
-  * Contractor rating
-  * Funding released
-* Instantly see risk changes
-
-### 🤖 Gradient Descent Optimizer
-
-* Automatically finds **lowest-risk configuration**
-* Shows:
-
-  * Risk reduction
-  * Parameter changes
-  * Optimization path
-
-### 👷 Contractor Profiles
-
-* Performance comparison
-* Reliability scoring
-* Risk-based recommendations
-
-### ➕ Add New Project
-
-* Pre-sanction risk prediction
-* AI recommendations before approval
-
----
-
-## 📥 Installation & Setup
-
-### 1. Clone the repository
+## Run locally
 
 ```bash
-git clone https://github.com/your-username/InfraWatch-AI.git
-cd InfraWatch-AI
-```
-
----
-
-### 2. Install dependencies
-
-```bash
-pip install streamlit pandas numpy plotly scikit-learn requests
-```
-
----
-
-### 3. Run the application
-
-```bash
+python -m venv .venv
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
 streamlit run app.py
 ```
 
----
+The local app opens at `http://localhost:8501`.
 
-### 4. Open in browser
+## Deploy for an interview
 
-```
-http://localhost:8501
-```
+The simplest option is Streamlit Community Cloud:
 
----
+1. Create an empty GitHub repository (for example, `InfraWatch-AI`) and push this folder from PowerShell:
 
-## 📊 Input Features Used
+   ```powershell
+   git init
+   git add .
+   git commit -m "Prepare InfraWatch AI demo"
+   git branch -M main
+   git remote add origin https://github.com/YOUR_USERNAME/InfraWatch-AI.git
+   git push -u origin main
+   ```
 
-* Budget utilisation %
-* Land acquisition %
-* Environmental clearance %
-* Contractor rating
-* Timeline buffer
-* Funding released %
-* Past delays
-* Revision count
-* Project duration
-* Elapsed %
+   Keep `app.py`, `requirements.txt`, `project_data.csv`, and the `.streamlit` folder at the repository root.
+2. Sign in at [Streamlit Community Cloud](https://share.streamlit.io/) with GitHub and choose **Create app**.
+3. Select the repository and branch, set the main file to `app.py`, and deploy.
+4. Open the generated `streamlit.app` link in a private browser window and use that URL on your resume or portfolio.
 
----
+Community Cloud installs Python dependencies from `requirements.txt`. The included `.gitignore` excludes virtual environments and local Streamlit secrets. Do not commit API keys or `.streamlit/secrets.toml`.
 
-## 🎯 Output
+## CSV formats
 
-* 🔴 High Risk
-* 🟡 Medium Risk
-* 🟢 Low Risk
+### Outcome analysis
 
-With probability breakdown and actionable insights.
+Upload a CSV containing numeric columns `budget`, `timeline`, `team_size`, `contractor_score`, `complexity`, `location_risk`, `delay`, and `cost_overrun`. A `project_name` column is optional. Values are shown in the units present in the file; the bundled sample does not define units.
 
----
+### Risk scoring
 
-## ⚙️ How It Works
+The risk-project uploader expects `project_name`, `project_type`, `state`, `ministry`, `sanctioned_budget_cr`, `budget_utilised_pct`, `planned_duration_mo`, `elapsed_pct`, `land_acquisition_pct`, `env_clearance_pct`, `contractor_rating`, `num_past_delays`, `timeline_buffer_mo`, `funding_released_pct`, and `revision_count`. The app provides a downloadable template.
 
-1. Data is collected (API / CSV / synthetic)
-2. Preprocessing & feature selection
-3. Model training (Gradient Boosting)
-4. Risk prediction
-5. Visualization & simulation
-6. Optimization using Gradient Descent
+## Model and data notes
 
----
+- The dashboard risk classifier is a Gradient Boosting model trained on 1,000 generated records using domain-inspired labels. The displayed holdout accuracy is measured against that generated sample, not independent real-world outcomes.
+- “High-risk probability” is the classifier's probability for its High class. It is not a calibrated probability of project failure.
+- The outcome scenario models are Random Forest regressors fitted to the selected outcome CSV. The bundled sample has only 20 records, so estimates are exploratory and may not generalize.
+- Correlation indicates association in the selected data; it does not establish causation.
+- Optional government connector refreshes can be attempted from **Data Sources**. The app remains usable with the built-in demo portfolio if those endpoints are unavailable.
 
-## 💡 Key Innovation
+## Model training utility
 
-Unlike basic prediction tools, InfraWatch AI:
-
-* Combines **ML + domain rules**
-* Uses **continuous risk scoring** for optimization
-* Provides **actionable intervention plans**
-* Simulates **real-world government project scenarios**
-
----
-
-## 🚀 Future Improvements
-
-* Live integration with more government APIs
-* Real-time monitoring dashboard
-* Mobile app version 📱
-* Deep learning models
-* GIS-based project tracking
-
----
-
-## 👨‍💻 Author
-
-**Kadhir R R
-B.Tech Computer Science Student
-
-* 💻 Interested in AI, ML, IoT & Full Stack Development
-* 🚀 Building impactful real-world projects
-
----
-
-## ⭐ Support
-
-If you like this project:
-
-* ⭐ Star the repo
-* 🍴 Fork it
-* 📢 Share it
-
----
-
-## 📜 License
-
-This project is for educational and research purposes.
-
----
-
-If you want, I can also:
-
-* make this README more **creative / aesthetic (GitHub trending style)**
-* add badges (build, stars, tech stack)
-* include screenshots or demo GIFs 📸
-* tailor it for placements / resume 🔥
+`train_model.py` trains the delay and cost-overrun regressors from `project_data.csv` and writes `delay_model.pkl` and `cost_model.pkl`. The Streamlit analysis page trains from the currently selected dataset so uploaded records are included in its scenario estimates.

@@ -17,7 +17,9 @@ import plotly.express as px
 import plotly.graph_objects as go
 import requests
 from datetime import datetime
+from pathlib import Path
 from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 import warnings
@@ -230,6 +232,49 @@ FEATURES = [
     "revision_count","funding_released_pct","elapsed_pct","planned_duration_mo"
 ]
 
+# The bundled outcome dataset is separate from the synthetic classification
+# data above. It supports exploratory analysis and delay/cost scenario forecasts.
+OUTCOME_FEATURES = [
+    "budget", "timeline", "team_size", "contractor_score", "complexity", "location_risk"
+]
+OUTCOME_TARGETS = ["delay", "cost_overrun"]
+OUTCOME_COLUMNS = OUTCOME_FEATURES + OUTCOME_TARGETS
+
+
+def prepare_outcome_data(raw_df):
+    """Normalize and validate a project outcome CSV for analysis."""
+    df = raw_df.copy()
+    df.columns = df.columns.astype(str).str.strip().str.lower().str.replace(" ", "_")
+    missing = [column for column in OUTCOME_COLUMNS if column not in df.columns]
+    if missing:
+        return None, 0, f"Missing columns: {', '.join(missing)}"
+
+    display_columns = (["project_name"] if "project_name" in df.columns else []) + OUTCOME_COLUMNS
+    df = df[display_columns].copy()
+    if "project_name" in df.columns:
+        df["project_name"] = df["project_name"].fillna("").astype(str)
+    for column in OUTCOME_COLUMNS:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    original_count = len(df)
+    df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=OUTCOME_COLUMNS).reset_index(drop=True)
+    return df, original_count - len(df), None
+
+
+@st.cache_resource
+def train_outcome_models(records):
+    """Fit smoothed exploratory regressors from a stable, hashable data snapshot."""
+    outcome_df = pd.DataFrame(records, columns=OUTCOME_COLUMNS)
+    min_leaf = max(1, min(3, len(outcome_df) // 5))
+    delay_model = RandomForestRegressor(
+        n_estimators=250, min_samples_leaf=min_leaf, random_state=42, n_jobs=-1
+    )
+    cost_model = RandomForestRegressor(
+        n_estimators=250, min_samples_leaf=min_leaf, random_state=42, n_jobs=-1
+    )
+    delay_model.fit(outcome_df[OUTCOME_FEATURES], outcome_df["delay"])
+    cost_model.fit(outcome_df[OUTCOME_FEATURES], outcome_df["cost_overrun"])
+    return delay_model, cost_model
+
 # Safe defaults for any missing feature
 FEATURE_DEFAULTS = {
     "budget_utilised_pct":  50.0,
@@ -300,6 +345,27 @@ def feature_importance(model):
 def risk_badge(label):
     cls = {"High": "risk-high", "Medium": "risk-med", "Low": "risk-low"}.get(label, "risk-low")
     return f'<span class="{cls}">{label}</span>'
+
+def project_risk_signals(row):
+    """Return simple, reviewable thresholds that help explain a demo prediction."""
+    signals = []
+    if row.get("budget_utilised_pct", 0) - row.get("elapsed_pct", 0) >= 20:
+        signals.append("Spend is at least 20 points ahead of schedule")
+    if row.get("land_acquisition_pct", 100) < 60:
+        signals.append("Land acquisition below 60%")
+    if row.get("env_clearance_pct", 100) < 50:
+        signals.append("Environmental clearance below 50%")
+    if row.get("contractor_rating", 5) < 3:
+        signals.append("Contractor rating below 3/5")
+    if row.get("num_past_delays", 0) > 3:
+        signals.append("More than 3 past delays")
+    if row.get("timeline_buffer_mo", 24) < 3:
+        signals.append("Less than 3 months of schedule buffer")
+    if row.get("funding_released_pct", 100) < 50:
+        signals.append("Less than half of funding released")
+    if row.get("revision_count", 0) > 2:
+        signals.append("More than 2 project revisions")
+    return signals or ["No major threshold flags in the current inputs"]
 
 CONTRACTORS_META = pd.DataFrame([
     {"name":"L&T",           "ontime":92,"budget_adh":89,"quality":95,"projects":48,"rating":4.6},
@@ -412,20 +478,22 @@ def gradient_descent_optimize(model, le, base_vals: dict, lr=1.5, iterations=120
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  BOOT — train model, load default data
-#  Guard with "app_initialised" flag so fetch+score only runs once per session.
+#  BOOT — train model, seed a deterministic demo portfolio
+#  Keep first load independent of external API availability for live demos.
 # ═══════════════════════════════════════════════════════════════════════════════
 synthetic_df = generate_synthetic_data(1000)
 model, le, accuracy = train_model(synthetic_df)
 
-if "app_initialised" not in st.session_state:
-    ipmd_df, ipmd_live, _ = fetch_ipmd_data()
-    gov_df,  gov_live,  _ = fetch_datagovin()
+if "demo_portfolio_initialized" not in st.session_state:
+    ipmd_df = pd.DataFrame(IPMD_MOCK)
+    ipmd_df["data_source"] = "Illustrative demo · Central projects"
+    gov_df = pd.DataFrame(DATAGOV_MOCK)
+    gov_df["data_source"] = "Illustrative demo · State projects"
     st.session_state["ipmd_df"]   = score_df(ipmd_df, model, le)
     st.session_state["gov_df"]    = score_df(gov_df,  model, le)
-    st.session_state["ipmd_live"] = ipmd_live
-    st.session_state["gov_live"]  = gov_live
-    st.session_state["app_initialised"] = True
+    st.session_state["ipmd_live"] = False
+    st.session_state["gov_live"]  = False
+    st.session_state["demo_portfolio_initialized"] = True
 
 def get_projects():
     dfs = [st.session_state["ipmd_df"], st.session_state["gov_df"]]
@@ -440,9 +508,11 @@ def get_projects():
 with st.sidebar:
     st.markdown("## 🏗️ InfraWatch AI")
     st.caption("Delay & Budget Overrun Prevention")
+    st.caption("INTERVIEW DEMO · Illustrative sample data")
     st.divider()
     page = st.radio("Navigate", [
         "📊 Dashboard",
+        "📈 Outcome Analysis",
         "🔌 Data Sources",
         "📋 Project Registry",
         "🔮 What-If Simulator",
@@ -452,7 +522,7 @@ with st.sidebar:
     st.divider()
     st.markdown("**Model**")
     st.caption(f"Gradient Boosting · 1,000 samples")
-    st.caption(f"Test accuracy: {accuracy}%")
+    st.caption(f"Synthetic holdout accuracy: {accuracy}%")
     st.caption(f"Updated: {datetime.now().strftime('%d %b %Y')}")
     st.divider()
     st.markdown("**Active sources**")
@@ -470,7 +540,8 @@ with st.sidebar:
 # ═══════════════════════════════════════════════════════════════════════════════
 if page == "🔌 Data Sources":
     st.title("🔌 Data Sources")
-    st.caption("Connect live government APIs or upload your own CSV. All sources feed the same AI model.")
+    st.caption("The app starts with a stable illustrative portfolio. Refresh a connector to try its live endpoint, or upload your own project CSV.")
+    st.info("Demo values are illustrative and are not official government project status. The model is trained on generated sample data.")
 
     with st.expander("1. IPMD — Infrastructure Projects Monitoring Dashboard", expanded=True):
         c1, c2 = st.columns([3,1])
@@ -567,6 +638,7 @@ if page == "🔌 Data Sources":
 # ═══════════════════════════════════════════════════════════════════════════════
 elif page == "📊 Dashboard":
     st.title("📊 Infrastructure Risk Dashboard")
+    st.caption("A quick portfolio view: see which demo projects need review, inspect the signals, then change assumptions in the What-If Simulator.")
     projects = get_projects()
 
     high   = len(projects[projects.risk_label=="High"])
@@ -574,10 +646,35 @@ elif page == "📊 Dashboard":
     low    = len(projects[projects.risk_label=="Low"])
 
     c1,c2,c3,c4 = st.columns(4)
-    c1.metric("Total projects", len(projects))
-    c2.metric("High risk 🔴", high)
-    c3.metric("Medium risk 🟡", medium)
-    c4.metric("Portfolio", f"₹{int(projects['sanctioned_budget_cr'].sum()):,} Cr")
+    c1.metric("Total projects", len(projects), help="Illustrative portfolio records loaded for the walkthrough.")
+    c2.metric("High risk 🔴", high, help="Projects whose predicted risk category is High.")
+    c3.metric("Medium risk 🟡", medium, help="Projects whose predicted risk category is Medium.")
+    c4.metric("Portfolio budget", f"₹{int(projects['sanctioned_budget_cr'].sum()):,} Cr", help="Sum of sanctioned budgets across the visible demo portfolio.")
+
+    st.warning("DEMO DATA · Project values are illustrative. Risk labels are model predictions, not audited outcomes or official project updates.")
+    with st.expander("How to walk through this project", expanded=True):
+        st.markdown(
+            "1. **Dashboard:** scan the risk mix and review the projects flagged first.\n"
+            "2. **Project Registry:** filter the portfolio and see each project's high-risk probability.\n"
+            "3. **What-If Simulator:** adjust land, funding, clearance, or schedule inputs and observe how the prediction changes.\n"
+            "4. **Outcome Analysis:** explore a separate sample dataset for delay and cost-overrun patterns.\n"
+            "5. **Add New Project:** screen a proposed project before it enters the portfolio."
+        )
+    st.caption("Risk category is the model's predicted class. High-risk probability is its estimated probability for the High class. Feature importance shows model reliance, not causation.")
+
+    st.subheader("Projects to review first")
+    watchlist = projects.sort_values("risk_score", ascending=False).head(5).copy()
+    watchlist["Review signals"] = watchlist.apply(lambda row: "; ".join(project_risk_signals(row)[:3]), axis=1)
+    watchlist = watchlist.rename(columns={
+        "project_name": "Project", "state": "State", "risk_label": "Predicted risk",
+        "risk_score": "High-risk probability (%)",
+    })
+    st.dataframe(
+        watchlist[["Project", "State", "Predicted risk", "High-risk probability (%)", "Review signals"]],
+        use_container_width=True,
+        hide_index=True,
+    )
+    st.caption("Review signals are transparent threshold checks to help explain why a project deserves attention; the risk label itself comes from the classifier.")
 
     st.divider()
     col1,col2 = st.columns(2)
@@ -599,7 +696,8 @@ elif page == "📊 Dashboard":
         fig.update_layout(height=280, margin=dict(t=20,b=10), xaxis_title=None, yaxis_title="Projects")
         st.plotly_chart(fig, use_container_width=True)
 
-    st.subheader("Budget utilisation vs land acquisition")
+    st.subheader("Budget pressure vs land acquisition")
+    st.caption("Each point is a project. Larger points have larger budgets; colors show the predicted risk category.")
     p = projects.copy()
     p["name_short"] = p["project_name"].str[:28]
     fig = px.scatter(p, x="budget_utilised_pct", y="land_acquisition_pct",
@@ -612,7 +710,8 @@ elif page == "📊 Dashboard":
     fig.update_layout(height=380)
     st.plotly_chart(fig, use_container_width=True)
 
-    st.subheader("Feature importance (what drives risk predictions)")
+    st.subheader("Model feature importance")
+    st.caption("Relative importance inside the classifier; it is descriptive, not a causal explanation.")
     fi = feature_importance(model)
     fi_df = pd.DataFrame(fi, columns=["Factor","Importance"])
     fig = px.bar(fi_df.sort_values("Importance"), x="Importance", y="Factor",
@@ -620,6 +719,159 @@ elif page == "📊 Dashboard":
     fig.update_layout(height=280, margin=dict(t=5,b=5), xaxis_title="Importance (%)", yaxis_title=None)
     fig.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
     st.plotly_chart(fig, use_container_width=True)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  PAGE — PROJECT OUTCOME ANALYSIS
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "📈 Outcome Analysis":
+    st.title("📈 Project Outcome Analysis")
+    st.caption("Explore the bundled project history or upload a matching CSV to examine delay and cost-overrun patterns.")
+
+    uploaded_outcomes = st.file_uploader(
+        "Use another outcome dataset (CSV)",
+        type=["csv"],
+        help="Required columns: budget, timeline, team_size, contractor_score, complexity, location_risk, delay, cost_overrun.",
+        key="outcome_csv_upload",
+    )
+
+    if uploaded_outcomes:
+        source_label = "Uploaded CSV"
+        try:
+            raw_outcomes = pd.read_csv(uploaded_outcomes)
+            outcomes, dropped_rows, data_error = prepare_outcome_data(raw_outcomes)
+        except Exception as exc:
+            outcomes, dropped_rows, data_error = None, 0, f"Could not read this CSV: {exc}"
+    else:
+        outcome_path = Path(__file__).resolve().parent / "project_data.csv"
+        source_label = "Bundled project_data.csv"
+        try:
+            raw_outcomes = pd.read_csv(outcome_path)
+            outcomes, dropped_rows, data_error = prepare_outcome_data(raw_outcomes)
+        except Exception as exc:
+            outcomes, dropped_rows, data_error = None, 0, f"Could not load {outcome_path.name}: {exc}"
+
+    if data_error:
+        st.error(data_error)
+        st.info("The analysis CSV needs six input fields (budget, timeline, team_size, contractor_score, complexity, location_risk) and two numeric outcomes (delay, cost_overrun).")
+    elif outcomes is None or outcomes.empty:
+        st.warning("No complete numeric rows are available to analyze.")
+    else:
+        if dropped_rows:
+            st.warning(f"Skipped {dropped_rows} row(s) with missing or non-numeric values.")
+
+        records = tuple(tuple(float(value) for value in row) for row in outcomes[OUTCOME_COLUMNS].itertuples(index=False, name=None))
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Projects analyzed", f"{len(outcomes):,}")
+        c2.metric("Average delay", f"{outcomes['delay'].mean():.1f}", help="In the units used by the input dataset.")
+        c3.metric("Average cost overrun", f"{outcomes['cost_overrun'].mean():.1f}", help="In the units used by the input dataset.")
+        c4.metric("Maximum complexity", f"{outcomes['complexity'].max():.1f}")
+        st.caption(f"Source: {source_label} · Outcome units are not specified in the bundled sample, so figures use the dataset's original units.")
+
+        summary = outcomes[OUTCOME_COLUMNS].describe().T.rename_axis("Measure").reset_index()
+        with st.expander("Summary statistics", expanded=False):
+            st.dataframe(summary.round(2), use_container_width=True, hide_index=True)
+
+        st.subheader("Explore factor relationships")
+        chart_controls = st.columns(3)
+        factor = chart_controls[0].selectbox("Compare against", OUTCOME_FEATURES)
+        outcome = chart_controls[1].selectbox("Outcome", OUTCOME_TARGETS)
+        chart_kind = chart_controls[2].selectbox("View", ["Scatter", "Trend line"])
+
+        if len(outcomes) >= 2:
+            fig = px.scatter(
+                outcomes,
+                x=factor,
+                y=outcome,
+                color="complexity",
+                hover_name="project_name" if "project_name" in outcomes.columns else None,
+                hover_data=OUTCOME_FEATURES,
+                trendline="ols" if chart_kind == "Trend line" and len(outcomes) >= 3 else None,
+                color_continuous_scale="YlOrRd",
+                labels={"delay": "Delay (dataset units)", "cost_overrun": "Cost overrun (dataset units)"},
+            )
+            fig.update_layout(height=390, margin=dict(t=15, b=10))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.info("Add at least two complete records to plot factor relationships.")
+
+        corr = outcomes[OUTCOME_COLUMNS].corr(numeric_only=True)
+        corr_outcome = corr[OUTCOME_TARGETS].drop(index=OUTCOME_TARGETS, errors="ignore")
+        left, right = st.columns([1.1, 1])
+        with left:
+            st.markdown("**Correlation map**")
+            heat = px.imshow(
+                corr,
+                text_auto=".2f",
+                zmin=-1,
+                zmax=1,
+                color_continuous_scale="RdBu_r",
+                aspect="auto",
+                labels={"color": "Correlation"},
+            )
+            heat.update_layout(height=390, margin=dict(t=15, b=10))
+            st.plotly_chart(heat, use_container_width=True)
+        with right:
+            st.markdown("**Strongest observed associations**")
+            assoc_rows = []
+            for target in OUTCOME_TARGETS:
+                ranked = corr_outcome[target].dropna().sort_values(key=lambda values: values.abs(), ascending=False)
+                if not ranked.empty:
+                    assoc_rows.append({
+                        "Outcome": target.replace("_", " ").title(),
+                        "Factor": ranked.index[0].replace("_", " ").title(),
+                        "Correlation": round(float(ranked.iloc[0]), 2),
+                    })
+            if assoc_rows:
+                st.dataframe(pd.DataFrame(assoc_rows), use_container_width=True, hide_index=True)
+            st.caption("Correlation shows association in this sample; it does not establish that a factor caused the outcome.")
+            st.markdown("**Project records**")
+            st.dataframe(outcomes, use_container_width=True, height=235, hide_index=True)
+
+        st.divider()
+        st.subheader("Estimate a project scenario")
+        st.caption("The estimates use a random-forest regressor fitted to the selected rows. Treat them as exploratory until you have a larger, representative history.")
+        input_cols = st.columns(3)
+        scenario = {}
+        scenario_dataset_key = abs(hash(records))
+        for index, feature in enumerate(OUTCOME_FEATURES):
+            values = outcomes[feature].astype(float)
+            low, high = float(values.min()), float(values.max())
+            step = max((high - low) / 100, 0.1)
+            scenario[feature] = input_cols[index % 3].number_input(
+                feature.replace("_", " ").title(),
+                min_value=low,
+                max_value=high if high > low else low + 0.1,
+                value=float(values.median()),
+                step=step,
+                key=f"outcome_scenario_{scenario_dataset_key}_{feature}",
+                help=f"Observed range in this dataset: {low:g} to {high:g}.",
+            )
+
+        if len(outcomes) < 5:
+            st.warning("At least five complete records are needed for the scenario model.")
+        else:
+            delay_model, cost_model = train_outcome_models(records)
+            scenario_df = pd.DataFrame([scenario], columns=OUTCOME_FEATURES)
+            delay_estimate = float(delay_model.predict(scenario_df)[0])
+            cost_estimate = float(cost_model.predict(scenario_df)[0])
+            p1, p2 = st.columns(2)
+            p1.metric("Estimated delay", f"{delay_estimate:.1f}", help="In the units used by the dataset.")
+            p2.metric("Estimated cost overrun", f"{cost_estimate:.1f}", help="In the units used by the dataset.")
+
+            scale = (outcomes[OUTCOME_FEATURES].max() - outcomes[OUTCOME_FEATURES].min()).replace(0, 1)
+            distances = (((outcomes[OUTCOME_FEATURES] - pd.Series(scenario)) / scale) ** 2).sum(axis=1) ** 0.5
+            nearest = outcomes.loc[distances.nsmallest(min(3, len(outcomes))).index].copy()
+            nearest.insert(0, "Similarity rank", range(1, len(nearest) + 1))
+            st.markdown("**Closest historical records**")
+            st.dataframe(nearest, use_container_width=True, hide_index=True)
+
+        st.download_button(
+            "📥 Download analyzed data",
+            outcomes.to_csv(index=False),
+            "project_outcome_analysis.csv",
+            "text/csv",
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -650,7 +902,7 @@ elif page == "📋 Project Registry":
         c2.markdown(f"**₹{int(row.get('sanctioned_budget_cr',0)):,} Cr**  \n<small>sanctioned</small>", unsafe_allow_html=True)
         c3.markdown(f"**{int(row.get('planned_duration_mo',0))} mo**  \n<small>duration</small>", unsafe_allow_html=True)
         c4.markdown(risk_badge(row["risk_label"]) + f"  \n<small><span class='src-badge'>{row.get('data_source','')}</span></small>", unsafe_allow_html=True)
-        c5.progress(int(min(row.get("risk_score",30),100)), text=f"Score: {row.get('risk_score',0)}")
+        c5.progress(int(min(row.get("risk_score",30),100)), text=f"High-risk probability: {row.get('risk_score',0)}%")
         st.divider()
 
     st.download_button("📥 Export filtered list", fdf.to_csv(index=False),
